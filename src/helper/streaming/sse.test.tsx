@@ -2,6 +2,7 @@ import { streamSSE } from '.'
 /** @jsxImportSource ../../jsx */
 import { Context } from '../../context'
 import { ErrorBoundary, Suspense } from '../../jsx'
+import type { SSEStreamingApi } from './sse'
 
 describe('SSE Streaming helper', () => {
   const req = new Request('http://localhost/')
@@ -596,5 +597,110 @@ describe('SSE Streaming helper', () => {
 
     // Two \r should produce an empty line in between
     expect(decodedValue).toBe('event: test-double-cr\ndata: Left\ndata: \ndata: Right\n\n')
+  })
+
+  it('Writes the terminal error event at most once', async () => {
+    const res = streamSSE(
+      c,
+      async () => {
+        throw new Error('once')
+      },
+      async () => {
+        // onError must not be able to trigger a second terminal frame.
+      }
+    )
+    const decoder = new TextDecoder()
+    const reader = res.body!.getReader()
+    const frames: string[] = []
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) {
+        break
+      }
+      frames.push(decoder.decode(value))
+    }
+    const joined = frames.join('')
+    expect(joined.split('event: error')).toHaveLength(2) // one occurrence => 2 parts
+    expect(joined).toBe('event: error\ndata: once\n\n')
+  })
+
+  it('Does not emit an error event when the client disconnects', async () => {
+    let aborted = false
+    const res = streamSSE(c, async (stream) => {
+      stream.onAbort(() => {
+        aborted = true
+      })
+      for (;;) {
+        await stream.writeSSE({ data: 'tick' })
+        await stream.sleep(10_000)
+      }
+    })
+    const reader = res.body!.getReader()
+    await reader.read()
+    await reader.cancel()
+    expect(aborted).toBe(true)
+    // After a cancel the reader is closed; no frame (in particular no error
+    // frame) is delivered.
+    const next = await reader.read()
+    expect(next.done).toBe(true)
+    expect(next.value).toBeUndefined()
+  })
+
+  it('Releases the heartbeat and settles as canceled after a disconnect', async () => {
+    vi.useFakeTimers()
+    try {
+      let api: SSEStreamingApi | undefined
+      let beats = 0
+      const res = streamSSE(c, async (stream) => {
+        api = stream
+        stream.heartbeat(100, () => {
+          beats++
+          return stream.writeSSE({ data: 'ping' })
+        })
+        for (let i = 0; i < 100; i++) {
+          await stream.writeSSE({ data: `event ${i}` })
+        }
+      })
+      const reader = res.body!.getReader()
+      await reader.read()
+      await vi.advanceTimersByTimeAsync(250)
+      const beatsBefore = beats
+      await reader.cancel()
+      await vi.advanceTimersByTimeAsync(500)
+      expect(beats).toBe(beatsBefore)
+      expect(await api!.settled).toEqual({ state: 'canceled' })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('Settles with an observable success result on normal completion', async () => {
+    let api: SSEStreamingApi | undefined
+    const res = streamSSE(c, async (stream) => {
+      api = stream
+      await stream.writeSSE({ data: 'done' })
+    })
+    const reader = res.body!.getReader()
+    for (;;) {
+      const { done } = await reader.read()
+      if (done) {
+        break
+      }
+    }
+    expect(await api!.settled).toEqual({ state: 'success' })
+  })
+
+  it('Settles with an observable failure result including the reason', async () => {
+    let api: SSEStreamingApi | undefined
+    const error = new Error('boom')
+    streamSSE(
+      c,
+      async (stream) => {
+        api = stream
+        throw error
+      },
+      () => {}
+    )
+    expect(await api!.settled).toEqual({ state: 'failure', reason: error })
   })
 })

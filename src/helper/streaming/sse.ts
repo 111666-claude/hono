@@ -1,7 +1,7 @@
 import type { Context } from '../../context'
 import { HtmlEscapedCallbackPhase, resolveCallback } from '../../utils/html'
 import { StreamingApi } from '../../utils/stream'
-import { isOldBunVersion } from './utils'
+import type { StreamingApiOptions } from '../../utils/stream'
 
 export interface SSEMessage {
   data: string | Promise<string>
@@ -11,8 +11,8 @@ export interface SSEMessage {
 }
 
 export class SSEStreamingApi extends StreamingApi {
-  constructor(writable: WritableStream, readable: ReadableStream) {
-    super(writable, readable)
+  constructor(writable: WritableStream, readable: ReadableStream, options?: StreamingApiOptions) {
+    super(writable, readable, options)
   }
 
   async writeSSE(message: SSEMessage) {
@@ -53,14 +53,24 @@ const run = async (
   try {
     await cb(stream)
   } catch (e) {
-    if (e instanceof Error && onError) {
-      await onError(e, stream)
-
+    // A disconnected client never receives a terminal event, and the abort
+    // path has already settled the stream and released its resources.
+    if (stream.aborted || (e instanceof DOMException && e.name === 'AbortError')) {
+      return
+    }
+    if (e instanceof Error) {
+      stream.fail(e)
+      if (onError) {
+        await onError(e, stream)
+      }
+      // The terminal `error` event is written at most once. `write()` after a
+      // normal close is a no-op rather than a second frame.
       await stream.writeSSE({
         event: 'error',
         data: e.message,
       })
     } else {
+      stream.fail(e)
       console.error(e)
     }
   } finally {
@@ -73,19 +83,16 @@ const contextStash: WeakMap<ReadableStream, Context> = new WeakMap<ReadableStrea
 export const streamSSE = (
   c: Context,
   cb: (stream: SSEStreamingApi) => Promise<void>,
-  onError?: (e: Error, stream: SSEStreamingApi) => void | Promise<void>
+  onError?: (e: Error, stream: SSEStreamingApi) => void | Promise<void>,
+  options?: StreamingApiOptions
 ): Response => {
   const { readable, writable } = new TransformStream()
-  const stream = new SSEStreamingApi(writable, readable)
+  const stream = new SSEStreamingApi(writable, readable, options)
 
-  // Until Bun v1.1.27, Bun didn't call cancel() on the ReadableStream for Response objects from Bun.serve()
-  if (isOldBunVersion()) {
-    c.req.raw.signal.addEventListener('abort', () => {
-      if (!stream.closed) {
-        stream.abort()
-      }
-    })
-  }
+  // Propagate the response cancellation signal to the event source: on a
+  // client disconnect the producing callback's writes/sleeps stop, heartbeat
+  // timers are released and onAbort listeners run.
+  stream.bindSignal(c.req.raw.signal)
 
   // in bun, `c` is destroyed when the request is returned, so hold it until the end of streaming
   contextStash.set(stream.responseReadable, c)
