@@ -343,6 +343,11 @@
       "import": "./dist/helper/adapter/index.js",
       "require": "./dist/cjs/helper/adapter/index.js"
     },
+    "./adapter/shared": {
+      "types": "./dist/types/adapter/shared.d.ts",
+      "import": "./dist/adapter/shared.js",
+      "require": "./dist/cjs/adapter/shared.js"
+    },
     "./factory": {
       "types": "./dist/types/helper/factory/index.d.ts",
       "import": "./dist/helper/factory/index.js",

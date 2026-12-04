@@ -1,6 +1,14 @@
 import crypto from 'node:crypto'
 import type { Hono } from '../../hono'
-import { decodeBase64, encodeBase64 } from '../../utils/encode'
+import {
+  buildEdgeUrl,
+  createPlatformBody,
+  createPlatformRequest,
+  isBinaryContentType,
+  platformHeadersToHeaders,
+  terminalizeResponse,
+  toCloudFrontResult,
+} from '../shared'
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore
@@ -115,19 +123,7 @@ interface CloudFrontResult {
 /**
  * Accepts events from 'Lambda@Edge' event
  * https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/lambda-event-structure.html
- */
-const convertHeaders = (headers: Headers): CloudFrontHeaders => {
-  const cfHeaders: CloudFrontHeaders = {}
-  headers.forEach((value, key) => {
-    cfHeaders[key.toLowerCase()] = [
-      ...(cfHeaders[key.toLowerCase()] || []),
-      { key: key.toLowerCase(), value },
-    ]
-  })
-  return cfHeaders
-}
-
-/**
+ *
  * @deprecated `hono/lambda-edge` will be removed in v5. Install `@hono/lambda-edge` and import from there instead.
  */
 export const handle = (
@@ -164,26 +160,15 @@ export const handle = (
   }
 }
 
+/**
+ * Maps the app response through the unified terminal state into the
+ * CloudFront result shape. Status is always serialized as a string so error
+ * responses (4xx/5xx, including ones produced by `onError`) stay recognizable
+ * by CloudFront.
+ */
 const createResult = async (res: Response): Promise<CloudFrontResult> => {
-  // CloudFront answers 502 when a 204 result has a `body` field
-  if (res.status === 204) {
-    return { status: '204', headers: convertHeaders(res.headers) }
-  }
-
-  const contentEncoding = res.headers.get('content-encoding')
-  const isBase64Encoded =
-    isContentTypeBinary(res.headers.get('content-type') || '') ||
-    (!!contentEncoding && !/^identity$/i.test(contentEncoding))
-  const body = isBase64Encoded
-    ? encodeBase64(await res.arrayBuffer())
-    : new TextDecoder('utf-8', { ignoreBOM: true }).decode(await res.arrayBuffer())
-
-  return {
-    status: res.status.toString(),
-    headers: convertHeaders(res.headers),
-    body,
-    ...(isBase64Encoded && { bodyEncoding: 'base64' }),
-  }
+  const terminal = await terminalizeResponse(res)
+  return toCloudFrontResult(terminal) as CloudFrontResult
 }
 
 /**
@@ -204,21 +189,23 @@ const getCloudFrontRecord = (event: CloudFrontEdgeEvent): CloudFrontEvent['cf'] 
   return cf
 }
 
+/**
+ * Converts the CloudFront request event into the single standard `Request`
+ * handed to Hono. All platform-specific mapping happens here via the shared
+ * boundary helpers.
+ */
 const createRequest = (cf: CloudFrontEvent['cf']): Request => {
   const request = cf.request
-  const queryString = request.querystring
   const host = request.headers?.host?.[0]?.value || cf.config?.distributionDomainName
-  const urlPath = `https://${host}${request.uri}`
-  const url = queryString ? `${urlPath}?${queryString}` : urlPath
-
-  const headers = new Headers()
-  Object.entries(request.headers ?? {}).forEach(([k, v]) => {
-    v.forEach((header) => headers.append(k, header.value))
+  const url = buildEdgeUrl({
+    host,
+    uri: request.uri,
+    querystring: request.querystring,
   })
 
-  const requestBody = request.body
-  const method = request.method
-  const rawBody = createBody(method, requestBody)
+  const headers = platformHeadersToHeaders(request.headers)
+
+  const rawBody = createPlatformBody(request.method, request.body)
 
   let body: string | Uint8Array<ArrayBuffer> | undefined = rawBody
   if (rawBody !== undefined) {
@@ -227,14 +214,16 @@ const createRequest = (cf: CloudFrontEvent['cf']): Request => {
         ? (new TextEncoder().encode(rawBody) as Uint8Array<ArrayBuffer>)
         : rawBody
     body = bytes
+    // The decoded byte length is the wire body length CloudFront expects.
     headers.set('content-length', bytes.length.toString())
   }
 
-  return new Request(url, {
+  return createPlatformRequest({
+    url,
+    method: request.method,
     headers,
-    method,
     body,
-  })
+  }).request
 }
 
 /**
@@ -243,28 +232,10 @@ const createRequest = (cf: CloudFrontEvent['cf']): Request => {
 export const createBody = (
   method: string,
   requestBody: CloudFrontRequest['body']
-): string | Uint8Array<ArrayBuffer> | undefined => {
-  if (!requestBody || !requestBody.data) {
-    return undefined
-  }
-  if (method === 'GET' || method === 'HEAD') {
-    return undefined
-  }
-  if (requestBody.encoding === 'base64') {
-    return decodeBase64(requestBody.data)
-  }
-  return requestBody.data
-}
+): string | Uint8Array<ArrayBuffer> | undefined => createPlatformBody(method, requestBody)
 
 /**
  * @deprecated `hono/lambda-edge` will be removed in v5. Install `@hono/lambda-edge` and import from there instead.
  */
-export const isContentTypeBinary = (contentType: string): boolean => {
-  if (/^application\/vnd\.(?:apple\.installer|mozilla\.xul)\+xml\s*(?:;|$)/i.test(contentType)) {
-    return true
-  }
-
-  return !/^text\/(?:plain|html|css|javascript|csv)|(?:\/|\+)(?:json|xml)\s*(?:;|$)/i.test(
-    contentType
-  )
-}
+export const isContentTypeBinary = (contentType: string): boolean =>
+  isBinaryContentType(contentType)

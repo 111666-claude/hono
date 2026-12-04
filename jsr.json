@@ -65,6 +65,7 @@
     "./router/linear-router": "./src/router/linear-router/index.ts",
     "./client": "./src/client/index.ts",
     "./adapter": "./src/helper/adapter/index.ts",
+    "./adapter/shared": "./src/adapter/shared.ts",
     "./factory": "./src/helper/factory/index.ts",
     "./serve-static": "./src/middleware/serve-static/index.ts",
     "./cloudflare-workers": "./src/adapter/cloudflare-workers/index.ts",
