@@ -58,6 +58,11 @@
       "import": "./dist/hono-base.js",
       "require": "./dist/cjs/hono-base.js"
     },
+    "./versioned-router": {
+      "types": "./dist/types/versioned-router/index.d.ts",
+      "import": "./dist/versioned-router/index.js",
+      "require": "./dist/cjs/versioned-router/index.js"
+    },
     "./tiny": {
       "types": "./dist/types/preset/tiny.d.ts",
       "import": "./dist/preset/tiny.js",

@@ -10,6 +10,7 @@
     "./request": "./src/request.ts",
     "./types": "./src/types.ts",
     "./hono-base": "./src/hono-base.ts",
+    "./versioned-router": "./src/versioned-router/index.ts",
     "./tiny": "./src/preset/tiny.ts",
     "./quick": "./src/preset/quick.ts",
     "./http-exception": "./src/http-exception.ts",
