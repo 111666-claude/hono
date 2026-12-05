@@ -29,9 +29,88 @@ type HonoRequest = (typeof Hono.prototype)['request']
 
 export type BuildSearchParamsFn = (query: Record<string, string | string[]>) => URLSearchParams
 
+/**
+ * Information about a failed network attempt that is being considered for
+ * retry.
+ */
+export type RetryContext = {
+  /** Upper-cased HTTP method of the logical call. */
+  method: string
+  /** Fully resolved request URL. */
+  url: string
+  /**
+   * Zero-based index of the attempt that just failed. The initial request is
+   * `0`, the first retry is `1`, and so on.
+   */
+  attempt: number
+  /** Maximum number of retries configured for this logical call. */
+  maxRetries: number
+  /** The error that caused the attempt to fail. */
+  error: unknown
+}
+
+/**
+ * Configures automatic retries for a logical client call.
+ *
+ * Retries are opt-in: without this option the client performs exactly one
+ * `fetch`, as it always has. A retry is only attempted for an explicit
+ * network error (a rejected `fetch`), and only when the request is safe to
+ * replay: an idempotent method and a body that has not been consumed.
+ */
+export type RetryOptions = {
+  /**
+   * Number of retries after the initial attempt. `retry: 1` means at most
+   * two network attempts. Defaults to `1` for `retry: true` or an options
+   * object without a count.
+   */
+  maxRetries?: number
+  /** Alias for {@link RetryOptions.maxRetries}. */
+  retries?: number
+  /**
+   * Delay in milliseconds before a retry, or a function computing the delay
+   * from the retry context. Defaults to `0`.
+   */
+  delay?: number | ((context: RetryContext) => number)
+  /** Multiplier applied to `delay` for each subsequent retry. Defaults to `1`. */
+  backoff?: number
+  /** Upper bound, in milliseconds, for a computed delay. Defaults to `30000`. */
+  maxDelay?: number
+  /**
+   * Extra predicate consulted before retrying. It receives the failed
+   * attempt and can reject a retry by returning `false`. It cannot make a
+   * non-network error retryable.
+   */
+  retryOn?: (context: RetryContext) => boolean
+  /**
+   * Customizes which methods are considered idempotent. By default
+   * `GET`, `HEAD`, `OPTIONS`, `TRACE`, `PUT` and `DELETE` are.
+   */
+  isIdempotent?: (method: string) => boolean
+  /**
+   * Allows retrying non-idempotent methods such as `POST`. Only enable this
+   * when the endpoint is safe to invoke more than once. Defaults to `false`.
+   */
+  retryNonIdempotent?: boolean
+}
+
+/**
+ * Shorthand form of {@link RetryOptions}: `true` enables the default policy,
+ * a number sets the retry count, and an object configures it in detail.
+ */
+export type RetryPolicy = boolean | number | RetryOptions
+
 export type ClientRequestOptions<T = unknown> = {
   fetch?: typeof fetch | HonoRequest
   webSocket?: (...args: ConstructorParameters<typeof WebSocket>) => WebSocket
+  /**
+   * Automatic retry configuration for this client or this request.
+   *
+   * Defaults to disabled, so a client without this option always performs
+   * exactly one `fetch` call. Retries only happen on explicit network
+   * errors, are limited to idempotent requests by default, and only happen
+   * when the request body can be safely replayed.
+   */
+  retry?: RetryPolicy
   /**
    * Standard `RequestInit`, caution that this take highest priority
    * and could be used to overwrite things that Hono sets for you, like `body | method | headers`.

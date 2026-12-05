@@ -14,4 +14,7 @@ export type {
   ClientResponse,
   ApplyGlobalResponse,
   PickResponseByStatusCode,
+  RetryOptions,
+  RetryPolicy,
+  RetryContext,
 } from './types'

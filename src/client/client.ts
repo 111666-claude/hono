@@ -2,6 +2,7 @@ import type { Hono } from '../hono'
 import type { FormValue, ValidationTargets } from '../types'
 import { serialize } from '../utils/cookie'
 import type { UnionToIntersection } from '../utils/types'
+import { fetchWithRetry, isReplayableBody, resolveRetryPolicy } from './retry'
 import type { BuildSearchParamsFn, Callback, Client, ClientRequestOptions } from './types'
 import {
   buildSearchParams,
@@ -137,13 +138,33 @@ class ClientRequestImpl {
     methodUpperCase = this.method.toUpperCase()
     const setBody = !(methodUpperCase === 'GET' || methodUpperCase === 'HEAD')
 
-    // Pass URL string to 1st arg for testing with MSW and node-fetch
-    return (opt?.fetch || fetch)(url, {
+    const requestInit: RequestInit = {
       body: setBody ? this.rBody : undefined,
       method: methodUpperCase,
       headers: headers,
       ...opt?.init,
-    })
+    }
+
+    const fetchImpl = opt?.fetch || fetch
+    const retryPolicy = resolveRetryPolicy(opt?.retry)
+
+    // Keep the single-`fetch` fast path byte-for-byte compatible unless a
+    // retry is actually possible: an opted-in policy, a replayable body and
+    // an idempotent request (or an explicit override).
+    if (retryPolicy) {
+      const finalMethod = String(requestInit.method ?? methodUpperCase).toUpperCase()
+      const canReplay =
+        retryPolicy.maxRetries > 0 &&
+        isReplayableBody(requestInit.body) &&
+        (retryPolicy.retryNonIdempotent || retryPolicy.isIdempotent(finalMethod))
+
+      if (canReplay) {
+        return fetchWithRetry(fetchImpl, url, requestInit, retryPolicy)
+      }
+    }
+
+    // Pass URL string to 1st arg for testing with MSW and node-fetch
+    return fetchImpl(url, requestInit)
   }
 }
 
