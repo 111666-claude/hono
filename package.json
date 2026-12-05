@@ -223,6 +223,11 @@
       "import": "./dist/middleware/jwk/index.js",
       "require": "./dist/cjs/middleware/jwk/index.js"
     },
+    "./jwt-tenant": {
+      "types": "./dist/types/middleware/jwt-tenant/index.d.ts",
+      "import": "./dist/middleware/jwt-tenant/index.js",
+      "require": "./dist/cjs/middleware/jwt-tenant/index.js"
+    },
     "./timeout": {
       "types": "./dist/types/middleware/timeout/index.d.ts",
       "import": "./dist/middleware/timeout/index.js",
@@ -533,6 +538,9 @@
       ],
       "jwk": [
         "./dist/types/middleware/jwk"
+      ],
+      "jwt-tenant": [
+        "./dist/types/middleware/jwt-tenant"
       ],
       "timeout": [
         "./dist/types/middleware/timeout"
